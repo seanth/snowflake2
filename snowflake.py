@@ -328,11 +328,12 @@ def write_stl(mesh, stl_file):
         fh.write(np.uint32(len(tris)).tobytes())
         fh.write(record.tobytes())
 
-def build_relief(layer_svgs, layer_heights, stl_file, bridge_mm=0.3, simplify_mm=0.02, pinch_mm=0.05, min_volume_mm3=0.01):
+def build_relief(outline_svg, layer_svgs, layer_heights, stl_file, bridge_mm=0.5, simplify_mm=0.02, pinch_mm=0.05, min_volume_mm3=0.01):
     """Turn the traced layers into one solid, stepped relief and save it as an STL.
 
-    The relief is built as stacked tiers: tier k covers every layer at least
-    as tall as height k and runs from the previous height up to height k.
+    The relief is built as stacked tiers. The bottom tier is the full outline,
+    up to the lowest height. Above it, tier k covers every layer at least as
+    tall as height k and runs from the previous height up to height k.
     Each tier is cut from the one below it, so neighbouring tiers share exact
     edges and the merged solid has no slivers or near-duplicate walls.
     Returns the solid as a manifold3d Manifold.
@@ -340,11 +341,14 @@ def build_relief(layer_svgs, layer_heights, stl_file, bridge_mm=0.3, simplify_mm
     # 0.02 mm is far below what a printer nozzle can reproduce, and it keeps
     # the STL a manageable size.
     layers = [svg_to_section(f).simplify(simplify_mm) for f in layer_svgs]
-    # Bottom tier: the whole footprint. Cells that touch only at a corner come
-    # out of potrace as separate pieces, so a small morphological close
-    # (grow, then shrink) joins them into one piece.
-    footprint = CrossSection.batch_boolean(layers, OpType.Add)
-    below = footprint.offset(bridge_mm).offset(-bridge_mm)
+    # Bottom tier: the full outline, traced from the whole snowflake at once.
+    # (Thin layers can break apart when traced on their own, so the union of
+    # the layers is not always one piece.) Every tier above is cut from the
+    # one below, so nothing sticks out past the outline. A small morphological
+    # close (grow, then shrink) joins parts that the trace left separated by
+    # a diagonal pixel contact; bridge_mm is well under one simulation cell.
+    outline = svg_to_section(outline_svg).simplify(simplify_mm)
+    below = outline.offset(bridge_mm).offset(-bridge_mm)
     tiers = []
     z = 0.0
     for i, height in enumerate(sorted(set(layer_heights))):
@@ -541,13 +545,14 @@ if __name__ == "__main__":
 
     if args.pipeline_3d==True:
         # The first SVG is the full outline; the rest are the layers, in K-means label order.
+        outline_svg = svgFileNameList[0]
         layer_svgs = svgFileNameList[1:]
         # Layers with more crystal mass stand taller. Each layer is extruded from
         # the bed up to its own height, so together they form a stepped relief.
         layer_heights = [(mass_rank[i] + 1) * RELIEF_HEIGHT_MM / len(layer_svgs) for i in range(len(layer_svgs))]
         stl_file = f'{theDir}/{args.name}_{sn}.stl'
         print("***Building 3D relief...")
-        relief = build_relief(layer_svgs, layer_heights, stl_file)
+        relief = build_relief(outline_svg, layer_svgs, layer_heights, stl_file)
         (x0, y0, z0, x1, y1, z1) = relief.bounding_box()
         size = (x1 - x0, y1 - y0, z1 - z0)
         n_bodies = len(relief.decompose())
