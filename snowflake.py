@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # coding: utf-8
 
 # <a href="https://colab.research.google.com/gist/vishnubob/fd4eb04d21716c2c180c2f3b72202d03/snowflake-generator-2-0-sean-hammond.ipynb" target="_parent"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/></a>
@@ -30,7 +30,7 @@ from xml.dom import minidom
 import sys #only for debug sys.exit() calls
 
 
-import configparser                         #pip install configparser
+import configparser                         #standard library
 import numpy as np                          #pip install numpy
 from scipy.interpolate import CubicSpline   #pip install scipy
 import scipy.ndimage as ndi
@@ -39,7 +39,7 @@ import jax
 import jax.scipy as jsp
 from PIL import Image                       #pip install pillow
 import matplotlib.pyplot as plt             #pip install matplotlib
-from sklearn.cluster import KMeans          #?pip install sklearn?
+from sklearn.cluster import KMeans          #pip install scikit-learn
 from svgpathtools import parse_path         #pip install svgpathtools
 import svgwrite                             #pip install svgwrite
 
@@ -52,7 +52,7 @@ try:
     theConfig.read('snowflake.ini')
     theConfigSection='Snowflake Options'
 except configparser.MissingSectionHeaderError:
-    print("Warning: Invalid config file, no [%s] section.") % (theConfigSection)
+    print("Warning: Invalid config file, no [%s] section." % theConfigSection)
     raise
 
 SNOWFLAKE_DEFAULTS={}

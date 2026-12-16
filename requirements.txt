@@ -1,9 +1,8 @@
-configparser
 numpy
-scipy               
-jax                 
+scipy
+jax
 Pillow
-matplotlib              
-sklearn        
-svgpathtools        
-svgwrite            
+matplotlib
+scikit-learn
+svgpathtools
+svgwrite
