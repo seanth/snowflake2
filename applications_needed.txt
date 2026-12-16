@@ -1,4 +1,3 @@
 External programs (install with your system package manager, not pip):
 
-potrace    required: traces the bitmap layers into SVG
-openscad   needed only for the 3D pipeline: extrudes the SVG layers into STL files
+potrace    traces the bitmap layers into SVG
