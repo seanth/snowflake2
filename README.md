@@ -6,7 +6,7 @@ A snowflake simulator written in Python. It grows realistic snowflakes by modell
 
 This is a vectorised rewrite of the [original simulator](https://github.com/vishnubob/snowflake) by Rachael Holmes and Giles Hall. It runs on [JAX](https://github.com/jax-ml/jax), so it works on a CPU and is much faster on a GPU.
 
-Each snowflake is seeded from a name, so the same name always grows the same snowflake. The program writes a colourised PNG and an SVG suited to laser cutting, and it can make a stepped relief STL for 3D printing.
+Each snowflake is seeded from a name, so the same name always grows the same snowflake. The program writes a colourised PNG, a combined SVG of the layer outlines, and a stepped relief STL for 3D printing.
 
 ![Example Snowflake](media/example.png)
 
@@ -51,7 +51,7 @@ python3 snowflake.py -n "Your Name"
 Output goes to `content/SnowflakeDesigns/<name>_<serial>/`. That folder holds:
 
 - `<name>_<serial>.png`: the colourised snowflake
-- `<name>_<serial>.svg`: the combined layer outlines, for laser cutting
+- `<name>_<serial>.svg`: the combined layer outlines (see [Laser cutting](#laser-cutting-untested))
 - `output_trace*.svg` and `input_image*.bmp`: the individual traced layers
 - `<name>_<serial>.stl`: the 3D relief (3D pipeline only)
 
@@ -79,6 +79,16 @@ The 3D pipeline turns the traced layers into a single stepped relief, so the pri
 The output is one watertight STL at the same physical size as the SVG (about 84 mm across), centred on the origin. Open it in Cura, PrusaSlicer or a similar slicer and print it flat side down. It is built in Python with [manifold3d](https://github.com/elalish/manifold), so no CAD program is needed.
 
 If the program prints `Warning: the relief has more than one separate piece`, the traced outline itself has small islands that aren't joined to the main body. The slicer will print them as loose bits; delete them there if you don't want them.
+
+### Laser cutting (untested)
+
+The combined SVG came from the original project and was intended for laser cutting, but it has not been tested on a laser cutter. What it contains:
+
+- each layer as an outline stroke in its own colour (blue, cyan, green, purple, orange), for laser software that assigns power or speed by colour
+- the snowflake's outer outline and a rounded-rectangle border, both stroked in white
+- strokes about 0.19 mm wide, 3.5 in square overall
+
+Before cutting, check it against your machine's conventions. Many drivers only treat hairline strokes as vector cuts, and some ignore white lines. The `-L/--laser` option doesn't change anything yet.
 
 ## Credits
 
