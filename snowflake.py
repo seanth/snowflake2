@@ -244,7 +244,7 @@ def render_svg(crystal_mass=None, attached=None, size=3.5, margin=.1, random_sta
     
     (img_ary_, bbox) = prep_image(attached, return_bbox=True, zoom_factor=5)
     img_ary = prep_image(attached, zoom_factor=5)
-    img_ary = (img_ary[:, :, np.newaxis] * [0xFF, 0xFF, 0xFF]).astype(np.uint8)
+    img_ary = (np.clip(img_ary, 0, 1)[:, :, np.newaxis] * [0xFF, 0xFF, 0xFF]).astype(np.uint8)
     img = Image.fromarray(img_ary, mode='RGB')
     img_size = img.size
     act_size = (size - 2 * margin)
@@ -272,11 +272,13 @@ def render_svg(crystal_mass=None, attached=None, size=3.5, margin=.1, random_sta
     colors = ['blue', 'cyan', 'green', 'purple', 'orange', 'red']
     for band_idx in range(len(unique)):
         img_ary = prep_image(attached * (bands == band_idx), bbox=bbox, zoom_factor=5)
-        img_ary = (img_ary[:, :, np.newaxis] * [0xFF, 0xFF, 0xFF]).astype(np.uint8)
+        img_ary = (np.clip(img_ary, 0, 1)[:, :, np.newaxis] * [0xFF, 0xFF, 0xFF]).astype(np.uint8)
         img = Image.fromarray(img_ary, mode='RGB')
         (svg_width, svg_height, paths, bmpFileName) = potrace(img, size=img_size, theLayer=band_idx)
         fileNameList.append(bmpFileName)
         for path in paths:
+            if not path:
+                continue    # potrace writes an empty path for a layer too thin to trace
             color = colors[band_idx]
             grp.add(dwg.path(d=path, stroke=color, fill='none', stroke_width='.2in'))
     del fileNameList[0]
