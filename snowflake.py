@@ -40,8 +40,9 @@ import jax.scipy as jsp
 from PIL import Image                       #pip install pillow
 import matplotlib.pyplot as plt             #pip install matplotlib
 from sklearn.cluster import KMeans          #pip install scikit-learn
-from svgpathtools import parse_path         #pip install svgpathtools
+from svgpathtools import parse_path, Document  #pip install svgpathtools
 import svgwrite                             #pip install svgwrite
+from manifold3d import CrossSection, Manifold, OpType, JoinType   #pip install manifold3d
 
 
 ##########################################
@@ -89,6 +90,7 @@ DefaultCurves = {
 ParamOrder = ('beta', 'theta', 'alpha', 'kappa', 'mu', 'upsilon', 'sigma')
 
 conv2d = jsp.signal.convolve
+RELIEF_HEIGHT_MM = 2.0    # height of the tallest layer of the 3D relief
 
 fileNameList = []
 svgFileNameList = []
@@ -232,8 +234,12 @@ def plot_snowflake(crystal_mass=None, attached=None, diffusive_mass=None):
 def render_svg(crystal_mass=None, attached=None, size=3.5, margin=.1, random_state=1, svg_fn='output.svg'):
     cm = crystal_mass.reshape(-1, 1)
     sample_weight = np.ravel(attached)
-    bands = KMeans(n_clusters=args.numb_layers, random_state=random_state, n_init=10).fit_predict(cm, sample_weight=sample_weight)
+    kmeans = KMeans(n_clusters=args.numb_layers, random_state=random_state, n_init=10)
+    bands = kmeans.fit_predict(cm, sample_weight=sample_weight)
     unique, counts = np.unique(bands, return_counts=1)
+    # K-means numbers its clusters in no particular order. mass_rank[label] is
+    # the cluster's position when sorted by crystal mass (0 = least mass).
+    mass_rank = np.argsort(np.argsort(kmeans.cluster_centers_.ravel()))
     bands = bands.reshape(crystal_mass.shape)
     
     (img_ary_, bbox) = prep_image(attached, return_bbox=True, zoom_factor=5)
@@ -279,7 +285,87 @@ def render_svg(crystal_mass=None, attached=None, size=3.5, margin=.1, random_sta
     root_grp.add(dwg.rect(insert=(0, 0), size=(lengths[0], lengths[1]), rx=100, ry=100, fill='none', stroke='white', stroke_width='.2in'))
     dwg.add(root_grp)
     dwg.save()
-        
+    return mass_rank
+
+##########################################
+# 3D relief
+PT_TO_MM = 25.4 / 72      # potrace writes SVG coordinates in points
+CURVE_SAMPLES = 12        # points sampled along each Bezier segment
+
+def svg_to_section(svg_file):
+    """Read a potrace SVG and return its filled area as a 2D CrossSection in millimetres.
+
+    All layer SVGs share potrace's page coordinates, so the layers line up
+    with each other without any re-centring.
+    """
+    contours = []
+    for path in Document(svg_file).paths():          # applies potrace's group transform
+        for subpath in path.continuous_subpaths():
+            points = []
+            for seg in subpath:
+                n = 2 if type(seg).__name__ == 'Line' else CURVE_SAMPLES
+                points.extend(seg.poly()(np.linspace(0, 1, n, endpoint=False)))
+            if len(points) >= 3:
+                points = np.array(points)
+                # flip y: SVG y points down, the print bed's y points up
+                contours.append(np.column_stack([points.real, -points.imag]) * PT_TO_MM)
+    # potrace nests holes inside outlines, so the even-odd rule fills it correctly
+    return CrossSection.even_odd(contours)
+
+def write_stl(mesh, stl_file):
+    """Write a manifold3d mesh as a binary STL."""
+    verts = np.asarray(mesh.vert_properties)[:, :3].astype(np.float32)
+    tris = verts[np.asarray(mesh.tri_verts)]
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    record = np.zeros(len(tris), dtype=[('n', '<f4', 3), ('v', '<f4', (3, 3)), ('attr', '<u2')])
+    record['n'] = normals
+    record['v'] = tris
+    with open(stl_file, 'wb') as fh:
+        fh.write(b'snowflake relief'.ljust(80, b' '))
+        fh.write(np.uint32(len(tris)).tobytes())
+        fh.write(record.tobytes())
+
+def build_relief(layer_svgs, layer_heights, stl_file, bridge_mm=0.3, simplify_mm=0.02, pinch_mm=0.05, min_volume_mm3=0.01):
+    """Turn the traced layers into one solid, stepped relief and save it as an STL.
+
+    The relief is built as stacked tiers: tier k covers every layer at least
+    as tall as height k and runs from the previous height up to height k.
+    Each tier is cut from the one below it, so neighbouring tiers share exact
+    edges and the merged solid has no slivers or near-duplicate walls.
+    Returns the solid as a manifold3d Manifold.
+    """
+    # 0.02 mm is far below what a printer nozzle can reproduce, and it keeps
+    # the STL a manageable size.
+    layers = [svg_to_section(f).simplify(simplify_mm) for f in layer_svgs]
+    # Bottom tier: the whole footprint. Cells that touch only at a corner come
+    # out of potrace as separate pieces, so a small morphological close
+    # (grow, then shrink) joins them into one piece.
+    footprint = CrossSection.batch_boolean(layers, OpType.Add)
+    below = footprint.offset(bridge_mm).offset(-bridge_mm)
+    tiers = []
+    z = 0.0
+    for i, height in enumerate(sorted(set(layer_heights))):
+        if i > 0:
+            taller = CrossSection.batch_boolean([l for l, h in zip(layers, layer_heights) if h >= height], OpType.Add)
+            # The same close, much smaller, so no two parts of a tier meet at
+            # just a single corner, which would make a non-manifold STL. It is
+            # done after the intersection because intersecting can create new
+            # corner contacts; it can grow the tier past the one below by at
+            # most pinch_mm, which is far too small to print.
+            below = (taller ^ below).offset(pinch_mm, JoinType.Miter).offset(-pinch_mm, JoinType.Miter)
+        tiers.append(below.extrude(height - z).translate((0, 0, z)))
+        z = height
+    relief = Manifold.batch_boolean(tiers, OpType.Add)
+    # The booleans can leave a few zero-thickness scraps where tiers meet;
+    # keep only pieces with real volume.
+    relief = Manifold.batch_boolean([p for p in relief.decompose() if p.volume() > min_volume_mm3], OpType.Add)
+    # centre the whole relief (not each layer) on the origin
+    (x0, y0, _, x1, y1, _) = relief.bounding_box()
+    relief = relief.translate((-(x0 + x1) / 2, -(y0 + y1) / 2, 0))
+    write_stl(relief.to_mesh(), stl_file)
+    return relief
+
 def do_step(diffusive_mass=None, boundary_mass=None, crystal_mass=None, attached=None, rngkey=None, gamma=None, params=None):
     (beta,  theta, alpha, kappa, mu, upsilon, sigma) = params
 
@@ -447,143 +533,25 @@ if __name__ == "__main__":
     ####################################################
     svg_fn = f'{root}/{args.name}_{sn}/{args.name}_{sn}.svg'
     print("***Generating BMP and SVG files...")
-    render_svg(crystal_mass=crystal_mass, attached=attached, margin=args.margin, random_state=random_seed, svg_fn=svg_fn)
+    mass_rank = render_svg(crystal_mass=crystal_mass, attached=attached, margin=args.margin, random_state=random_seed, svg_fn=svg_fn)
     #sys.exit()
 
 
     if args.pipeline_3d==True:
-        ###The flow is 1.)bmp-->2.)eps-->3.)dxf-->4.)stl
-        ###using 1.)potrace-->2.)potrace-->3.)pstoedit-->4.)openscad
-
-        #get rid of the first two entries
-        svgFileNameList=svgFileNameList[1:]
-
-        # print("***Attempting to turn BMP layers into EPS files...")
-        # ###can't use potrace to go straight to dxf
-        # ###openSCAD can't understand POLYLINE or VERTEX
-        # epsFileList = []
-        # #########
-        # theNewDir = (f'{theDir}/EPS_folder')
-        # os.makedirs(theNewDir, exist_ok=True)
-        # #########
-        # for fileName in fileNameList:
-        #     epsFileName = os.path.split(fileName)[1]
-        #     epsFileName = os.path.splitext(epsFileName)[0]
-        #     epsFileName = "%s_bmp.eps" % epsFileName
-        #     epsFileName = os.path.join(theNewDir, epsFileName)
-        #     #-i, --invert. invert the input bitmap before processing.
-        #     cmd = ['potrace -i -b eps']
-        #     if args.margin != None:
-        #         #-M dim, --margin dim
-        #         #set all four margins. The effect and default value of this option 
-        #         #depend on the backend. For variable-sized backends, the margins will 
-        #         #simply be added around the output image (or subtracted, in case of 
-        #         #negative margins). The default margin for these backends is 0. For 
-        #         #fixed-size backends, the margin settings can be used to control the 
-        #         #placement of the image on the page. If only one of the left and right 
-        #         #margin is given, the image will be placed this distance from the respective 
-        #         #edge of the page, and similarly for top and bottom. If margins are given on 
-        #         #opposite sides, the image is scaled to fit between these margins, unless 
-        #         #the scaling is already determined explicitly by one or more of the -W, 
-        #         #-H, -r, or -x options. By default, fixed-size backends use a non-zero 
-        #         #margin whose width depends on the page size.
-        #         cmd.append(f'-M {args.margin}')
-        #     #do no use --tight. It reduces the size of the file and results in openScad
-        #     #not being able to center things correctly
-        #     cmd.append(f'-o {epsFileName} {fileName}')
-        #     cmd = str.join(' ', cmd)
-        #     msg = "Running '%s'" % cmd
-        #     print(msg)
-        #     os.system(cmd)
-        #     epsFileList.append(epsFileName)
-
-        # print("***Attempting to generate DXF using pstoedit...")
-        # dfxFileList=[]
-        # #########
-        # theNewDir = (f'{theDir}/DXF_folder')
-        # os.makedirs(theNewDir, exist_ok=True)
-        # #########
-        # for fileName in epsFileList:
-        #     dxfFileName = os.path.split(fileName)[1]
-        #     dxfFileName = os.path.splitext(dxfFileName)[0]
-        #     dxfFileName = "%s_eps.dxf" % dxfFileName
-        #     dxfFileName = os.path.join(theNewDir, dxfFileName)
-        #     #on windows it _needs_ to have the dxf part in double quotes
-        #     #STH 2018.0212
-        #     #Have not confirmed this is still true in 2023
-        #     #STH 2023.0313
-        #     ###############################################
-        #     #-dt: boolean   : draw text, i.e. convert text to polygons]
-        #     #-f: string    : target format identifier
-        #     #dxf: Format group. dxf:   CAD exchange format version 9 - only limited features. Consider using dxf_14 instead.
-        #     #-mm: boolean   : use mm coordinates instead of points in DXF (mm=pt/72*25.4)
-        #     #-polyaslines: boolean   : use LINE instead of POLYLINE in DXF]
-        #     cmd = f'pstoedit -dt -f "dxf:-polyaslines -mm" {fileName} {dxfFileName}'
-        #     msg = "Running '%s'" % cmd
-        #     print(msg)
-        #     os.system(cmd)
-        #     dfxFileList.append(dxfFileName)
-
-        print("***Attempting to generate a scad files for SVGs...")
-        theSTLDir = (f'{theDir}/STL_folder')
-        os.makedirs(theSTLDir, exist_ok=True)
-
-        i=0
-        for fileName in svgFileNameList:
-            i=i+1
-            scadFileName = "%s_%i.scad" % (args.name, i)
-            scadFileName = os.path.join(theDir, scadFileName)
-
-            numLayers=float(len(svgFileNameList))
-            heightPerLayer=2.0/numLayers
-            fileName=os.path.abspath(fileName)
-            scad_txt = 'linear_extrude(height=%f, layer="0") import(file="%s", center = true, dpi = 96);\n' % (i*heightPerLayer, fileName)
-            print(scadFileName)
-            print(scad_txt)
-            f = open(scadFileName, 'w')
-            f.write(scad_txt)
-            f.close()
-            print("***Attempting to generate a STL using OpenSCAD...")
-
-            stlFileName = os.path.split(scadFileName)[1]
-            stlFileName = os.path.splitext(stlFileName)[0]
-            stlFileName = "%s.stl" % stlFileName
-            stlFileName = os.path.join(theSTLDir, stlFileName)
-
-            stlFileName=os.path.abspath(stlFileName)
-            scadFileName=os.path.abspath(scadFileName)
-
-            if sys.platform=="win32":
-                cmd = f'openscad.com -o {stlFileName} {scadFileName}'
-            else:
-                cmd = f'{args.OpenSCADPath}/Contents/MacOS/OpenSCAD -o {stlFileName} {scadFileName} '
-            msg = "Running '%s'" % cmd
-            print(msg)
-            os.system(cmd)
-        # sys.exit()
-
-        # f = open(scadFileName, 'w')
-        # #I could use args.numb_layers, but the number of files _might_ differ
-
-        # #for (i, fileName) in enumerate(dfxFileList,1):
-        # for (i, fileName) in enumerate(svgFileNameList,1):
-        #     fileName=os.path.abspath(fileName)
-        #     # scad_txt = 'scale([30, 30, 30]) linear_extrude(height=%f, layer="0") import("%s");\n' % (i*0.18, fileName)
-        #     #scad_txt = 'scale([30, 30, 30]) linear_extrude(height=%f, layer="0") import("%s");\n' % (i*heightPerLayer, fileName)
-        #     scad_txt = 'linear_extrude(height=%f, layer="0") import(file="%s", center = true, dpi = 96);\n' % (i*heightPerLayer, fileName)
-        #     f.write(scad_txt)
-        # f.close()
-        # sys.exit()
-        # print("***Attempting to generate a STL using OpenSCAD...")
-        # stlFileName = "%s_3d.stl" % args.name
-        # stlFileName = os.path.join(theDir, stlFileName)
-        # if sys.platform=="win32":
-        #     cmd = f'openscad.com -o {stlFileName} {scadFileName}'
-        # else:
-        #     cmd = f'{args.OpenSCADPath}/Contents/MacOS/OpenSCAD -o {stlFileName} {scadFileName} '
-        # msg = "Running '%s'" % cmd
-        # print(msg)
-        # #os.system(cmd)
+        # The first SVG is the full outline; the rest are the layers, in K-means label order.
+        layer_svgs = svgFileNameList[1:]
+        # Layers with more crystal mass stand taller. Each layer is extruded from
+        # the bed up to its own height, so together they form a stepped relief.
+        layer_heights = [(mass_rank[i] + 1) * RELIEF_HEIGHT_MM / len(layer_svgs) for i in range(len(layer_svgs))]
+        stl_file = f'{theDir}/{args.name}_{sn}.stl'
+        print("***Building 3D relief...")
+        relief = build_relief(layer_svgs, layer_heights, stl_file)
+        (x0, y0, z0, x1, y1, z1) = relief.bounding_box()
+        size = (x1 - x0, y1 - y0, z1 - z0)
+        n_bodies = len(relief.decompose())
+        print(f"   Wrote {stl_file}: {size[0]:.1f} x {size[1]:.1f} x {size[2]:.1f} mm, {n_bodies} piece(s)")
+        if n_bodies > 1:
+            print("   Warning: the relief has more than one separate piece.")
 
     ####################################################
     print()
