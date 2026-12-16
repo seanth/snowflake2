@@ -74,7 +74,7 @@ Defaults come from `snowflake.ini`. Options given on the command line override t
 
 ### 3D printing
 
-The 3D pipeline turns the traced layers into a single stepped relief, so the print has texture instead of a flat top. Layers with more crystal mass stand taller. With the default 5 layers the steps are 0.4, 0.8, 1.2, 1.6 and 2.0 mm (set the tallest with `RELIEF_HEIGHT_MM` in `snowflake.py`). The whole outline forms the bottom step, so the relief prints as one piece.
+The 3D pipeline turns the traced layers into a single stepped relief, so the print has texture instead of a flat top. With the default 5 layers the steps are 0.4, 0.8, 1.2, 1.6 and 2.0 mm (set the tallest with `RELIEF_HEIGHT_MM` in `snowflake.py`). Layer 1 gets the lowest step and layer 5 the highest, in the order K-means numbers the layers, the same as the original OpenSCAD pipeline. That order doesn't follow crystal mass, so the height pattern won't match the colours in the PNG. The whole outline forms the bottom step, so the relief prints as one piece.
 
 The output is one watertight STL at the same physical size as the SVG (about 84 mm across), centred on the origin. Open it in Cura, PrusaSlicer or a similar slicer and print it flat side down. It is built in Python with [manifold3d](https://github.com/elalish/manifold), so no CAD program is needed.
 

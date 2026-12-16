@@ -234,12 +234,8 @@ def plot_snowflake(crystal_mass=None, attached=None, diffusive_mass=None):
 def render_svg(crystal_mass=None, attached=None, size=3.5, margin=.1, random_state=1, svg_fn='output.svg'):
     cm = crystal_mass.reshape(-1, 1)
     sample_weight = np.ravel(attached)
-    kmeans = KMeans(n_clusters=args.numb_layers, random_state=random_state, n_init=10)
-    bands = kmeans.fit_predict(cm, sample_weight=sample_weight)
+    bands = KMeans(n_clusters=args.numb_layers, random_state=random_state, n_init=10).fit_predict(cm, sample_weight=sample_weight)
     unique, counts = np.unique(bands, return_counts=1)
-    # K-means numbers its clusters in no particular order. mass_rank[label] is
-    # the cluster's position when sorted by crystal mass (0 = least mass).
-    mass_rank = np.argsort(np.argsort(kmeans.cluster_centers_.ravel()))
     bands = bands.reshape(crystal_mass.shape)
     
     (img_ary_, bbox) = prep_image(attached, return_bbox=True, zoom_factor=5)
@@ -287,7 +283,6 @@ def render_svg(crystal_mass=None, attached=None, size=3.5, margin=.1, random_sta
     root_grp.add(dwg.rect(insert=(0, 0), size=(lengths[0], lengths[1]), rx=100, ry=100, fill='none', stroke='white', stroke_width='.2in'))
     dwg.add(root_grp)
     dwg.save()
-    return mass_rank
 
 ##########################################
 # 3D relief
@@ -539,7 +534,7 @@ if __name__ == "__main__":
     ####################################################
     svg_fn = f'{root}/{args.name}_{sn}/{args.name}_{sn}.svg'
     print("***Generating BMP and SVG files...")
-    mass_rank = render_svg(crystal_mass=crystal_mass, attached=attached, margin=args.margin, random_state=random_seed, svg_fn=svg_fn)
+    render_svg(crystal_mass=crystal_mass, attached=attached, margin=args.margin, random_state=random_seed, svg_fn=svg_fn)
     #sys.exit()
 
 
@@ -547,9 +542,11 @@ if __name__ == "__main__":
         # The first SVG is the full outline; the rest are the layers, in K-means label order.
         outline_svg = svgFileNameList[0]
         layer_svgs = svgFileNameList[1:]
-        # Layers with more crystal mass stand taller. Each layer is extruded from
-        # the bed up to its own height, so together they form a stepped relief.
-        layer_heights = [(mass_rank[i] + 1) * RELIEF_HEIGHT_MM / len(layer_svgs) for i in range(len(layer_svgs))]
+        # Layer i (K-means label i) gets height (i+1)/N of RELIEF_HEIGHT_MM, as in
+        # the original OpenSCAD pipeline. K-means label numbers don't follow
+        # crystal mass, so neither do the heights; this keeps prints matching
+        # the earlier versions.
+        layer_heights = [(i + 1) * RELIEF_HEIGHT_MM / len(layer_svgs) for i in range(len(layer_svgs))]
         stl_file = f'{theDir}/{args.name}_{sn}.stl'
         print("***Building 3D relief...")
         relief = build_relief(outline_svg, layer_svgs, layer_heights, stl_file)
